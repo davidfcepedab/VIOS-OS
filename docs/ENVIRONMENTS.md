@@ -1,6 +1,6 @@
 # OWN · Visual Consistency OS — Environments standard
 
-Last updated: 2026-10-14. Display name: **OWN · Visual Consistency OS** (technical id `visual-identity-os-mcp` is unchanged).
+Last updated: 2026-12-08 (production state verified with `gcloud`). Display name: **OWN · Visual Consistency OS** (technical id `visual-identity-os-mcp` is unchanged).
 
 ## Naming convention (all OWN domains)
 
@@ -16,9 +16,11 @@ Last updated: 2026-10-14. Display name: **OWN · Visual Consistency OS** (techni
 
 | | Production | Staging |
 |---|---|---|
-| MCP URL | `https://visual-identity-os-mcp-4cf7h52zxa-uc.a.run.app/mcp` | `https://staging---visual-identity-os-mcp-4cf7h52zxa-uc.a.run.app/mcp` |
-| Cloud Run revision | `visual-identity-os-mcp-00102-vid` (v1.6.9, 100% since 2026-10-16) | tag `staging` → `00102-vid` (move the tag on each new test deploy) |
-| Scaling | session affinity, min 1 / max 1 instance, timeout 600 s | same |
+| MCP URL | `https://visual-identity-os-mcp-4cf7h52zxa-uc.a.run.app/mcp` | none: tag `staging` removed 2026-12-08 (recreate with `--tag staging` on the next test deploy) |
+| Cloud Run revision | `visual-identity-os-mcp-00110-xak` (tag `rotated`, 100% since 2026-12-08). Image `sha256:5040962b…` = source of `main` `28d0d2c` (61/61 files identical) | — |
+| Previous production | `00104-wes` (tag `family-fix`, 0%): same image, 100% from 2026-11-03 to 2026-12-08; carries the **retired** shared secret | — |
+| Scaling | session affinity, min 1 / max 1 instance, timeout 600 s. Revisions `00069-26d` and `min0` (2026-12-06, same image, `min0` without min instances) never received traffic | — |
+| Shared secret | `VISUAL_OS_SHARED_SECRET` from Secret Manager `visual-os-shared-secret:latest` (rotated 2026-12-08) | — |
 | Apps Script (script `1Fgf6jzz…`) | deployment `AKfycbwo8sv69…` @34 | same until a new version is staged |
 | Auth0 tenant | `dev-s882ypj8vfzv2rob` (US) | same |
 | Audience / resource | `https://visual-identity-os-mcp` | same |
@@ -29,7 +31,15 @@ Last updated: 2026-10-14. Display name: **OWN · Visual Consistency OS** (techni
 - URL: production or staging URL above
 - OAuth Client ID: `aBiMBc5y8enwLAGwWDDJ3mMNSJ4cMlIt`, client secret empty
 - If endpoints are requested manually: authorize `https://visual-identity-os-mcp-322507617141.us-central1.run.app/authorize` (server proxy that injects `audience`), token `https://dev-s882ypj8vfzv2rob.us.auth0.com/oauth/token`, scopes `openid profile email offline_access`
-- Registered callbacks: `https://claude.ai/api/mcp/auth_callback`, `https://chatgpt.com/connector/oauth/yBTE7Q0YFqDz`, `https://chatgpt.com/connector/oauth/3G7NPUIUwuua`, `https://grok.com/connectors-oauth-exchange-code/`
+- Registered callbacks: `https://claude.ai/api/mcp/auth_callback`, `https://chatgpt.com/connector/oauth/yBTE7Q0YFqDz`, `https://chatgpt.com/connector/oauth/3G7NPUIUwuua`, `https://grok.com/connectors-oauth-exchange-code/`, `http://localhost:7777/oauth/callback` (Gemini CLI)
+- Gemini CLI (2026-10-23): config `~/.gemini/settings.json` → `mcpServers.own-visual` (prod httpUrl, `oauth` with the client ID above, proxy authorize URL, audience, redirect port 7777). Login with `/mcp auth own-visual`; no refresh token is stored, so re-auth every 24 h. The consumer Gemini app has no custom MCP; Antigravity is untested (its docs require a client secret).
+
+## 2026-12-08 — Source parity and shared-secret rotation
+
+- **Source of truth is `main`.** Production since 2026-11-03 (`00104-wes`, Family fix) was deployed with `gcloud run deploy --source` (Cloud Build `c7fda7e3`). Its source zip matches `main` `28d0d2c` file by file. `release/v1.6.0-production` is behind production (lacks the Family changes in `src/prepare-generation-tools.ts` and its contract test).
+- **Shared secret rotated** after the old value was exposed in a tool transcript. New value lives only in Secret Manager (`visual-os-shared-secret`, accessor: `322507617141-compute@developer.gserviceaccount.com`) and in the Apps Script Script Property. Revision `00110-xak` reuses the production image; only the secret source changed.
+- The Apps Script settings UI did not persist the Script Property; it was set with a temporary editor function (`PropertiesService.getScriptProperties().setProperty(...)`), which must then be deleted from the editor (owner confirmation pending at time of writing).
+- **Every revision older than `00110-xak` holds the retired secret** and gets `Unauthorized` from Apps Script.
 
 ## 1.6.1 fixes (2026-10-15)
 
@@ -85,20 +95,22 @@ Last updated: 2026-10-14. Display name: **OWN · Visual Consistency OS** (techni
 
 ## Release procedure
 
-1. `gcloud run deploy visual-identity-os-mcp --source . --region us-central1 --env-vars-file <env from current revision> --session-affinity --min-instances 1 --max-instances 1 --timeout 600 --memory 1Gi --no-traffic --tag staging` (never `services update` alone: the service template may hold an old revision's env)
+1. `gcloud run deploy visual-identity-os-mcp --source . --region us-central1 --env-vars-file <env from current revision> --session-affinity --min-instances 1 --max-instances 1 --timeout 600 --memory 1Gi --update-secrets VISUAL_OS_SHARED_SECRET=visual-os-shared-secret:latest --no-traffic --tag staging` (never `services update` alone: the service template may hold an old revision's env). The env file must **not** contain `VISUAL_OS_SHARED_SECRET`.
 2. Smoke test staging: `/health`, MCP `initialize` → `tools/list` → `visual_get_system_status`.
 3. Promote: `gcloud run services update-traffic visual-identity-os-mcp --region us-central1 --to-revisions <revision>=100`
 4. Record the release in `DEPLOYMENT_LOG.md`.
 
-**Rollback:** `gcloud run services update-traffic visual-identity-os-mcp --region us-central1 --to-revisions visual-identity-os-mcp-00099-fuw=100` (v1.6.8). Then `00097-rik` (v1.6.7, no allowlist), `00095-bax` (v1.6.6). Then `00081-won` (v1.6.0 + session affinity). Older: `00074-pon` (v1.6.0), `00049-tc2` (v1.5.3, Apps Script @32).
+**Rollback (since 2026-12-08):** older revisions carry the retired shared secret, so routing traffic to them breaks every Apps Script call. To roll back code, redeploy the older revision's image with `--update-secrets VISUAL_OS_SHARED_SECRET=visual-os-shared-secret:latest --no-traffic`, smoke test, then promote. Image of the previous production (`00104-wes`) is the same as current (`sha256:5040962b…`).
+
+**Historical rollback list (pre-rotation, needs the secret fix above):** `00099-fuw` (v1.6.8). Then `00097-rik` (v1.6.7, no allowlist), `00095-bax` (v1.6.6). Then `00081-won` (v1.6.0 + session affinity). Older: `00074-pon` (v1.6.0), `00049-tc2` (v1.5.3, Apps Script @32).
 
 ## Pending
 
-1. **Source of truth for v1.6.0:** resolved 2026-10-14. Branch `release/v1.6.0-production` (from `origin/main`) holds the exact source deployed in revision `00074-pon`; build OK, 116/116 tests. Merge it into `main` and deploy only from `main` from now on.
+1. **Source of truth:** `main` (verified 2026-12-08, production = `main` `28d0d2c`). Deploy only from `main`. `release/v1.6.0-production` is historical (exact source of `00074-pon`) and behind production.
 2. **v1.7.0:** lives on `fix/detector-p0-clearance` (based on older code, lacks `generator-handoff.ts`); Apps Script @33 exists, never deployed to Cloud Run. Rebase onto `release/v1.6.0-production`, then stage → validate → promote.
 3. **Grok (resolved 2026-10-16):** connected through its own dynamically registered third-party app. Visual API → Default permissions for third-party apps: User-delegated = Authorized, Client Access = Unauthorized; protected by `OAUTH_ALLOWED_SUBJECTS`. Do not delete `tpc_pvfCa55R56PFUFpDdSw3nC`. Original note: Grok only supports dynamic client registration. Needs an Auth0 post-login Action allowlist plus default third-party grant on the Visual API before connecting. Do not retry Grok until then (each attempt creates an Auth0 app; tenant limit is 10).
-4. **Cleanup:** old Cloud Run tags removed 2026-10-14 (only production + `staging` remain; old revisions kept and can be re-tagged). Still pending: archive unused Apps Script deployments (15 listed by `clasp deployments`). Auth0 cleanup done 2026-10-14: tenant now holds only `OWN · Visual · Public PKCE`, `FIT · ChatGPT · DCR 1/2` and the system app; APIs `OWN · Visual · API`, `Braincell FIT`, Management API.
-5. **Auth0 hardening:** disable Username-Password on the public client; move `VISUAL_OS_SHARED_SECRET` and `MCP_API_KEY` from plain env vars to Secret Manager and rotate them.
+4. **Cleanup:** old Cloud Run tags removed 2026-10-14; on 2026-12-08 tag `staging` was removed too. Current tags: `rotated` (production, `00110-xak`) and `family-fix` (`00104-wes`, 0%, retired secret). Consider renaming `rotated` to a neutral tag on the next release. Old revisions kept and can be re-tagged. Still pending: archive unused Apps Script deployments (15 listed by `clasp deployments`). Auth0 cleanup done 2026-10-14: tenant now holds only `OWN · Visual · Public PKCE`, `FIT · ChatGPT · DCR 1/2` and the system app; APIs `OWN · Visual · API`, `Braincell FIT`, Management API.
+5. **Auth0 hardening:** disable Username-Password on the public client. `VISUAL_OS_SHARED_SECRET` moved to Secret Manager and rotated (2026-12-08). Still pending: move `MCP_API_KEY` to Secret Manager and rotate it; consider rotating the Apps Script `GEMINI_API_KEY` (its prefix was visible in a screenshot on 2026-12-08). The shared secret still travels as the `secret` query parameter; moving it to the POST body is a separate code change.
 6. ~~`/health` version mismatch~~ fixed in 1.6.1 (still hardcoded; bump both strings on release).
 8. Location choice is the first match, not semantic (terrace vs living room): pass `required_anchor_ids` for an exact room.
 9. **Identity fidelity in ChatGPT (root cause found 2026-10-15):** generate in ChatGPT **Work** mode (calls arrive as `openai-mcp/1.0.0 (Codex)`, run for minutes and pass the attached P0 bitmaps to the image generator; verified on v1.6.3 with David + Juan). **Chat** mode (`openai-mcp/1.0.0`, ~8 s) does not feed MCP images to its generator and loses identity. Previous note: the native image generator does not reliably condition on images returned by an MCP tool, even with `ATTACHED 2/2`. Workarounds: attach P0 images in the user message, or add server-side rendering with a reference-capable image API (pending decision).
@@ -112,7 +124,7 @@ Last updated: 2026-10-14. Display name: **OWN · Visual Consistency OS** (techni
 | Claude | OWN · Visual Consistency OS → production | ✔ |
 | Codex | production URL | ✔ |
 | Grok | OWN · Visual Consistency OS → production (Auth0 third-party app `tpc_pvfCa55R56PFUFpDdSw3nC`, connected 2026-10-16) | ✔ tools; image identity not yet verified |
-| Gemini | — | not configured |
+| Gemini | Gemini CLI `own-visual` → production (configured 2026-10-23, see Connector settings) | configured; not re-verified |
 
 ## Data backlog (pre-existing, found by read-only audit 2026-10-14)
 
